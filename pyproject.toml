@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ipiranga-leads"
+version = "0.1.0"
+description = "Scraper de SMBs do Ipiranga com diagnóstico de oportunidade via Claude."
+requires-python = ">=3.11"
+dependencies = [
+    "claude-agent-sdk>=0.0.10",
+    "httpx>=0.27.0",
+    "truststore>=0.9.0",
+    "python-dotenv>=1.0.0",
+    "rich>=13.7.0",
+    "pydantic>=2.7.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
