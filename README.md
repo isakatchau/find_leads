@@ -1,90 +1,63 @@
-# ipiranga-leads
+# find_leads: AI-assisted local lead prospecting
 
-Scraper de SMBs do bairro do Ipiranga (São Paulo) com diagnóstico de oportunidade gerado por Claude. Output: CSV local com leads bem avaliados no Google mas com presença digital fraca (sem site ou site morto).
+A small pipeline that finds local small businesses that are likely to need a website, scores them, and uses Claude to write a short sales diagnosis and a personalized first message for each one. The output is a CSV that a person reviews and sorts before doing any outreach.
 
-**Caso de uso:** abrir o CSV no Excel/LibreOffice, ordenar por score, decidir manualmente para quem fazer outreach.
+I built it for my own consulting work, to prospect small businesses in one neighborhood of São Paulo (Ipiranga). The prompts and the outreach messages are in Portuguese because the target market is Brazilian; the code is in Python.
 
----
+## How it works
 
-## Setup (4 passos)
-
-### 1. Token OAuth do Claude (cota Max, custo zero)
-
-```bash
-claude setup-token
+```
+Foursquare Places API ──> filter + score ──> top N leads ──> Claude diagnosis (JSON) ──> validation ──> CSV
 ```
 
-Cole o token no `.env` (passo 3).
+1. **Collect.** `src/scraper.py` searches the Foursquare Places API around a center point (2 km radius) for the business categories in the ICP (stone workshops, aesthetic dentistry, beauty salons, auto repair, vets, gyms, schools, etc.). It de-duplicates places across categories and retries once on HTTP 429.
+2. **Score.** `src/modelos.py` gives each lead a 0–100 score: no website scores higher than an existing one, and each category has a priority based on the estimated ticket of a website project. Only free API fields are requested, so reputation signals (rating, review count) are optional in the formula.
+3. **Diagnose.** For the top N leads only, `src/diagnostico.py` sends the lead's data to Claude (Haiku, through the Claude Agent SDK, with no tools enabled) with the system prompt in `prompts/diagnostico.md`. The model returns: main problem, sales angle, recommended tone, recommended channel (WhatsApp, email or Instagram DM), a personalized message, and a confidence level.
+4. **Validate.** The response is parsed as JSON and validated with Pydantic: the channel and confidence must be one of the allowed values and the text fields have length limits. If the JSON is invalid or the schema fails, that lead is kept in the CSV with an error note instead of crashing the run.
+5. **Write.** `src/csv_writer.py` writes a timestamped CSV with the lead data and the diagnosis side by side.
 
-### 2. Google Places API key
+## Design choices
 
-1. Acesse https://console.cloud.google.com
-2. Crie um projeto (ou reaproveite um existente)
-3. Em **APIs & Services → Library**, habilite a **Places API**
-4. Em **APIs & Services → Credentials**, crie uma API key
-5. (Opcional, recomendado) restrinja a key a Places API
+- **The model never decides alone.** The output is a list for a person to review, not an automated sender. Low-confidence leads come back with no message and a note explaining why (for example, "the problem here is not a missing website").
+- **Specific or silent.** The prompt bans generic AI phrasing, requires every message to use at least one concrete fact about the business, caps message length by channel, and tells the model to return no message when there is not enough information.
+- **Cost control.** Scraping and scoring run for everything; the LLM runs only on the top N leads after sorting. `--so-scraper` skips the LLM entirely to test collection without spending tokens.
+- **Structured output.** Few-shot examples in the prompt plus a Pydantic schema, so the CSV columns are always the same.
 
-### 3. Configurar `.env`
+## Example output
+
+[`examples/sample_output.csv`](examples/sample_output.csv) shows the CSV format. **It is a synthetic example**: names, phones and addresses are made up, so no real business data is published here. Real runs write to `data/`, which is git-ignored.
+
+## Run it
+
+Requirements: Python 3.11+, a Claude OAuth token (`claude setup-token`) and a Foursquare Places API key.
 
 ```bash
-cp .env.example .env
-```
-
-Edite o `.env` e preencha:
-- `CLAUDE_CODE_OAUTH_TOKEN` (passo 1)
-- `GOOGLE_PLACES_API_KEY` (passo 2)
-
-### 4. Instalar e rodar
-
-```bash
+cp .env.example .env          # fill CLAUDE_CODE_OAUTH_TOKEN and FOURSQUARE_API_KEY
 python -m venv .venv
-.venv\Scripts\activate         # Windows (PowerShell: .venv\Scripts\Activate.ps1)
-# source .venv/bin/activate    # macOS/Linux
+source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -e .
-python rodar.py --max-leads 30
+python rodar.py --max-leads 20
 ```
 
-CSV gerado em `data/ipiranga_leads_YYYY-MM-DD_HHMM.csv`.
+| Flag | What it does |
+|---|---|
+| `--max-leads N` | How many leads (after sorting by score) go to the diagnosis and the CSV. Default 20. |
+| `--so-scraper` | Skip the AI diagnosis; CSV with collected data only. |
+| `--output-dir DIR` | Output folder. Default `data`. |
 
----
-
-## CLI
-
-```
-python rodar.py [--max-leads N] [--so-scraper] [--output-dir DIR]
-```
-
-- `--max-leads N` — quantos leads incluir no CSV (default 20). O scraper coleta tudo; o corte é feito após ordenar por score.
-- `--so-scraper` — pula a etapa de diagnóstico IA. Útil para validar o scraper sem queimar tokens.
-- `--output-dir DIR` — pasta de saída (default `data`).
-
-Cada execução gera um CSV novo timestampado. Não há persistência entre rodadas — para deduplicar entre execuções, faz manualmente.
-
----
-
-## Schema do CSV
+## Project layout
 
 ```
-place_id, nome, categoria, telefone, website, endereco, rating, total_reviews,
-status_site, score, problema_principal, angulo_venda, tom_recomendado,
-canal_recomendado, mensagem_sugerida, confianca_diagnostico, observacoes
+rodar.py               CLI: collect -> score -> diagnose -> write
+src/scraper.py         Foursquare Places search, de-duplication, scoring
+src/modelos.py         Pydantic models, ICP categories, score formula
+src/diagnostico.py     Claude call, JSON parsing and validation
+src/csv_writer.py      CSV output
+prompts/diagnostico.md System prompt with rules and few-shot examples
 ```
 
-Encoding UTF-8, separador `,`. Abre direto em LibreOffice. No Excel pode precisar de "Importar dados → UTF-8" no menu de abertura.
+## Limitations and next steps
 
----
-
-## Estrutura
-
-```
-find_leads/
-├── rodar.py                  # entrypoint CLI
-├── src/
-│   ├── modelos.py            # Pydantic, CATEGORIAS_ICP, score
-│   ├── scraper.py            # Google Places + filtros
-│   ├── diagnostico.py        # Claude Agent SDK
-│   └── csv_writer.py         # escrita do CSV
-├── prompts/
-│   └── diagnostico.md        # system prompt
-└── data/                     # CSVs (gitignored)
-```
+- No persistence between runs; de-duplicating against past runs is manual.
+- Rating and review count are premium fields in the Foursquare API, so the current score relies mostly on website status and category.
+- Next steps I would add: retries with backoff on the LLM call, a small eval set of leads with expected channel and confidence, and pushing approved leads straight into a CRM instead of a CSV.
